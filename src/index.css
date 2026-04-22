@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@theme {
+  --color-oled: #000000;
+  --color-zinc-950: #09090b;
+  --color-zinc-900: #18181b;
+  --color-zinc-800: #27272a;
+  --color-accent: #646cff;
+  --font-pixel: 'VT323', monospace;
+}
+
+/* Force pure dark mode behavior and OLED background globally */
+:root {
+  color-scheme: dark;
+  background-color: var(--color-oled);
+  color: #ffffff;
+  font-family: var(--font-pixel);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-width: 320px;
+  background-color: var(--color-oled);
+  color: #ffffff;
+  overflow-x: hidden;
+  /* Prevent overscroll bounce revealing non-black backgrounds */
+  overscroll-behavior: none;
+}
+
+/* Utilities for glassmorphism and hide scrollbar */
+@utility glass {
+  background: rgba(9, 9, 11, 0.4);
+  /* The blur will be applied inline with translateZ(0) to prevent overdraw */
+}
+
+@utility no-scrollbar {
+  -ms-overflow-style: none; /* IE and Edge */
+  scrollbar-width: none;    /* Firefox */
+  &::-webkit-scrollbar {
+    display: none;          /* Chrome, Safari and Opera */
+  }
+}
+
+@utility pixelated {
+  image-rendering: pixelated;
+}
+
+/* === Ambient Mode Animations === */
+@keyframes ambient-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+@keyframes fade-in-down {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+

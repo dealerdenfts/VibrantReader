@@ -1,0 +1,50 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Generated / Build artifacts
+dist_electron/
+dist/
+
+# Test scripts
+test_*.js
+test_*.ts
+
+# Player scripts (generated)
+*-player-script.js
+
+# Agent / AI files
+.agent/
+.agents/
+.claude/
+all_agents_prompts.md
+changes_memory.md
+exhaustive_edge_cases.md
+prompt_agent_1.md
+skills-lock.json
+SYSTEM-PROMT
+NUL
+
+# Misc
+*.log

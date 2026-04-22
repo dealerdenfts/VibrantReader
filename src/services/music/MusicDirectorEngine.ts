@@ -346,9 +346,14 @@ async function autoPlayFirstScene(scenes: NarrativeScene[]): Promise<void> {
         handleTrackEnded();
     });
 
-    PlayerController.playImmediate(firstTrack.videoId);
-    store.setPlaying(true);
-    store.setActivePlayer(PlayerController.getActiveSlot());
+    try {
+        await PlayerController.playImmediate(firstTrack.videoId);
+        store.setPlaying(true);
+        store.setActivePlayer(PlayerController.getActiveSlot());
+    } catch (err: any) {
+        console.warn('[MusicDirector] Auto-play failed (likely autoplay policy):', err?.message || err);
+        store.setPlaying(false);
+    }
 }
 
 /**
@@ -391,9 +396,14 @@ async function handleSceneTransition(event: SceneTransitionEvent): Promise<void>
 
     if (!store.playerState.isPlaying && event.from === null) {
         // First scene: play immediately
-        PlayerController.playImmediate(firstTrack.videoId);
-        store.setPlaying(true);
-        store.setActivePlayer(PlayerController.getActiveSlot());
+        try {
+            await PlayerController.playImmediate(firstTrack.videoId);
+            store.setPlaying(true);
+            store.setActivePlayer(PlayerController.getActiveSlot());
+        } catch (err: any) {
+            console.warn('[MusicDirector] Play failed on first scene transition:', err?.message || err);
+            store.setPlaying(false);
+        }
         return;
     }
 
@@ -524,9 +534,14 @@ export async function playScene(scene: NarrativeScene): Promise<void> {
         handleTrackEnded();
     });
 
-    PlayerController.playImmediate(firstTrack.videoId);
-    store.setPlaying(true);
-    store.setActivePlayer(PlayerController.getActiveSlot());
+    try {
+        await PlayerController.playImmediate(firstTrack.videoId);
+        store.setPlaying(true);
+        store.setActivePlayer(PlayerController.getActiveSlot());
+    } catch (err: any) {
+        console.warn('[MusicDirector] playScene failed:', err?.message || err);
+        store.setPlaying(false);
+    }
 }
 
 /**

@@ -182,8 +182,12 @@ export async function playImmediate(videoId: string): Promise<void> {
     try {
         await slot.audio.play();
         console.log(`[AudioPlayer] ▶ Playing on slot ${activeSlot}`);
-    } catch (err) {
-        console.error(`[AudioPlayer] Play failed:`, err);
+    } catch (err: any) {
+        if (err.name === 'NotAllowedError') {
+            console.warn(`[AudioPlayer] Play blocked by browser autoplay policy. User interaction required.`);
+        } else {
+            console.error(`[AudioPlayer] Play failed:`, err);
+        }
     }
 }
 
@@ -240,8 +244,12 @@ export async function crossfadeTo(
 
     try {
         await toSlot.audio.play();
-    } catch (err) {
-        console.error('[AudioPlayer] Crossfade target play failed:', err);
+    } catch (err: any) {
+        if (err.name === 'NotAllowedError') {
+            console.warn('[AudioPlayer] Crossfade blocked by browser autoplay policy. User interaction required.');
+        } else {
+            console.error('[AudioPlayer] Crossfade target play failed:', err);
+        }
         onComplete?.();
         return;
     }

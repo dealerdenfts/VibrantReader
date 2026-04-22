@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { Music, Play, Pause, SkipForward, SkipBack, Volume2, VolumeX, Loader2, AlertCircle, X, RefreshCw, FastForward } from 'lucide-react';
 import { useMusicStore } from '../../store/useMusicStore';
 import * as MusicDirector from '../../services/music/MusicDirectorEngine';
+import * as PlayerController from '../../services/music/YouTubePlayerController';
 
 interface MusicMiniPlayerProps {
     onResetRequest?: () => void;
@@ -23,14 +24,17 @@ export const MusicMiniPlayer: React.FC<MusicMiniPlayerProps> = ({ onResetRequest
     } = useMusicStore();
 
     const handlePlayPause = useCallback(() => {
+        PlayerController.unlockPlayers();
         MusicDirector.togglePlayPause();
     }, []);
 
     const handleSkipNext = useCallback(() => {
+        PlayerController.unlockPlayers();
         MusicDirector.skipToNextScene();
     }, []);
 
     const handleSkipPrev = useCallback(() => {
+        PlayerController.unlockPlayers();
         MusicDirector.skipToPreviousScene();
     }, []);
 

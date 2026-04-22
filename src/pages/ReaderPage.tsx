@@ -10,6 +10,7 @@ import { MusicMiniPlayer } from '../components/music/MusicMiniPlayer';
 import { AnalysisConfirmDialog } from '../components/music/AnalysisConfirmDialog';
 import { useMusicStore } from '../store/useMusicStore';
 import * as MusicDirector from '../services/music/MusicDirectorEngine';
+import * as PlayerController from '../services/music/YouTubePlayerController';
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, X, BookOpen, Sun, Users, Music } from 'lucide-react';
 
 interface ExtractedPage {
@@ -218,6 +219,7 @@ export const ReaderPage: React.FC = () => {
     const goToNextPage = () => { setCurrentPage(p => Math.min(p + 1, pages.length - 1)); resetHideTimer(); };
 
     const handleLeftZoneClick = () => {
+        PlayerController.unlockPlayers();
         if (readingDirection === 'ltr') {
             goToPrevPage();
         } else {
@@ -225,6 +227,7 @@ export const ReaderPage: React.FC = () => {
         }
     };
     const handleRightZoneClick = () => {
+        PlayerController.unlockPlayers();
         if (readingDirection === 'ltr') {
             goToNextPage();
         } else {

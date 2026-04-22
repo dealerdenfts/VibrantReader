@@ -29,17 +29,29 @@ let lastSceneId: string | null = null;
  * If not, searches YouTube and updates the track object.
  */
 async function ensureTrackResolved(track: { title: string; query: string; videoId: string | null }): Promise<void> {
-    if (track.videoId) return;
+    console.log(`[MusicDirector] ensureTrackResolved: title="${track.title}", query="${track.query}", currentVideoId=${track.videoId}`);
+    if (track.videoId) {
+        console.log(`[MusicDirector] Track already resolved: ${track.videoId}`);
+        return;
+    }
     const query = track.query || `${track.title} official audio`;
-    if (!query) return;
+    if (!query) {
+        console.warn(`[MusicDirector] No query for track: ${track.title}`);
+        return;
+    }
 
     try {
+        console.log(`[MusicDirector] Searching YouTube for: "${query}"`);
         const results = await searchYouTubeVideos(query, 1);
+        console.log(`[MusicDirector] Search results: ${results.length} found`);
         if (results.length > 0) {
             track.videoId = results[0].videoId;
+            console.log(`[MusicDirector] ✓ Resolved to videoId: ${track.videoId}`);
+        } else {
+            console.warn(`[MusicDirector] No YouTube results for: "${query}"`);
         }
     } catch (e) {
-        console.error(`[MusicDirector] Failed to resolve track: ${query}`, e);
+        console.error(`[MusicDirector] Failed to resolve track: "${query}"`, e);
     }
 }
 
@@ -240,7 +252,11 @@ export async function startAnalysis(
         // Auto-play the first scene for the current page
         // The ReaderPage also calls onPageChange, but we do it here too
         // in case the player wasn't ready when the React effect ran.
-        autoPlayFirstScene(scenes);
+        try {
+            await autoPlayFirstScene(scenes);
+        } catch (err: any) {
+            console.error('[MusicDirector] autoPlayFirstScene failed:', err?.message || err);
+        }
     } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Erreur inconnue durant l\'analyse';
         console.error('[MusicDirector] Analysis failed:', err);

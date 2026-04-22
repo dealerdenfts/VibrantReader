@@ -82,27 +82,42 @@ interface AudioProxyResponse {
 }
 
 async function resolveAudioUrl(videoId: string): Promise<string | null> {
+    console.log(`[AudioPlayer] resolveAudioUrl called for: ${videoId}`);
+    
     // Check cache
     const cached = audioUrlCache.get(videoId);
-    if (cached) return cached;
+    if (cached) {
+        console.log(`[AudioPlayer] Cache hit for ${videoId}`);
+        return cached;
+    }
 
     try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 15000);
 
-        const response = await fetch(`${AUDIO_PROXY_BASE}/streams/${videoId}`, {
+        const url = `${AUDIO_PROXY_BASE}/streams/${videoId}`;
+        console.log(`[AudioPlayer] Fetching: ${url}`);
+        
+        const response = await fetch(url, {
             signal: controller.signal,
             headers: { 'Accept': 'application/json' },
         });
         clearTimeout(timer);
 
         if (!response.ok) {
-            const err = await response.json().catch(() => ({})) as AudioProxyResponse;
-            console.error(`[AudioPlayer] Proxy error ${response.status} for ${videoId}:`, err.error || 'Unknown');
+            const text = await response.text().catch(() => '');
+            console.error(`[AudioPlayer] Proxy error ${response.status} for ${videoId}:`, text.slice(0, 200));
             return null;
         }
 
         const data: AudioProxyResponse = await response.json();
+        console.log(`[AudioPlayer] Proxy response for ${videoId}:`, {
+            hasAudioStreams: !!data.audioStreams,
+            streamCount: data.audioStreams?.length || 0,
+            title: data.title,
+            author: data.author,
+        });
+        
         if (!data.audioStreams || data.audioStreams.length === 0) {
             console.warn(`[AudioPlayer] No audio streams returned for ${videoId}`);
             return null;
@@ -117,9 +132,10 @@ async function resolveAudioUrl(videoId: string): Promise<string | null> {
             return best.url;
         }
 
+        console.warn(`[AudioPlayer] No URL in best stream for ${videoId}`);
         return null;
-    } catch (err) {
-        console.error(`[AudioPlayer] Failed to resolve ${videoId}:`, err);
+    } catch (err: any) {
+        console.error(`[AudioPlayer] Failed to resolve ${videoId}:`, err?.message || err);
         return null;
     }
 }
@@ -164,15 +180,23 @@ export async function initPlayers(
  * Play a video on the active slot (no crossfade, immediate).
  */
 export async function playImmediate(videoId: string): Promise<void> {
+    console.log(`[AudioPlayer] playImmediate called with videoId=${videoId}`);
+    
+    if (!videoId) {
+        console.error(`[AudioPlayer] Cannot play: videoId is empty/null`);
+        return;
+    }
+    
     const slot = getSlot(activeSlot);
-
-    console.log(`[AudioPlayer] playImmediate: videoId=${videoId}, slot=${activeSlot}`);
+    console.log(`[AudioPlayer] Using slot ${activeSlot}, currentVideoId=${slot.currentVideoId}`);
 
     const audioUrl = await resolveAudioUrl(videoId);
     if (!audioUrl) {
-        console.error(`[AudioPlayer] Cannot play ${videoId}: no audio URL`);
+        console.error(`[AudioPlayer] Cannot play ${videoId}: no audio URL resolved`);
         return;
     }
+    
+    console.log(`[AudioPlayer] Setting src to: ${audioUrl.substring(0, 80)}...`);
 
     slot.currentVideoId = videoId;
     slot.volume = 100;

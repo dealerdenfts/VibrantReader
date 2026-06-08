@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { HashRouter, Routes, Route } from 'react-router-dom';
 import { YouTubeEmbed } from './components/music/YouTubeEmbed';
+import { useMusicStore } from './store/useMusicStore';
 
 // Lazy-load heavy modules to prevent module-level Worker crashes from blocking React mount
 const LazyDashboard = () => {
@@ -119,6 +120,16 @@ const LazyLibraryPage = () => {
 };
 
 function App() {
+  useEffect(() => {
+    import('./services/SecureKeyStorage').then(({ loadGeminiApiKey }) => {
+      loadGeminiApiKey().then((key) => {
+        if (key) {
+          useMusicStore.getState().updateProfile({ geminiApiKey: key });
+        }
+      });
+    });
+  }, []);
+
   return (
     <HashRouter>
       <YouTubeEmbed />

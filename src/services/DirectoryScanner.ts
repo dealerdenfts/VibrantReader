@@ -1,6 +1,6 @@
 import { FuzzyMatcher } from '../utils/FuzzyMatcher';
 
-const ARCHIVE_EXT_REGEX = /\.(cbz|cbr|zip|epub|pdf)$/i;
+const ARCHIVE_EXT_REGEX = /\.(cbz|zip)$/i;
 
 export interface ScannedFile {
     relativePath: string;
@@ -15,7 +15,7 @@ export interface ScannedFile {
 /**
  * DirectoryScanner
  * Recursively walks a FileSystemDirectoryHandle and yields all
- * archive files (.cbz, .zip, .epub) with metadata guessed from filenames.
+ * archive files (.cbz, .zip) with metadata guessed from filenames.
  */
 export class DirectoryScanner {
     /**

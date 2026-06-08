@@ -1,32 +1,62 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
 
 export interface PageData {
     id: string;
     index: number;
     bitmap: ImageBitmap | null;
-    // intrinsic sizes should be known for virtual layout, but if not, we use bitmap sizes
-    // and assume dummy sizes for missing ones.
     width?: number;
     height?: number;
+}
+
+export interface ReaderCanvasHandle {
+    scrollToPage: (index: number) => void;
+    getCurrentPageIndex: () => number;
 }
 
 export interface ReaderCanvasProps {
     pages: PageData[];
     onPageVisible?: (index: number) => void;
     onPageHidden?: (index: number) => void;
+    onCurrentPageChange?: (index: number) => void;
     oledInversion?: boolean;
     contrast?: number;
     readingDirection?: 'RTL' | 'LTR';
 }
 
-export const ReaderCanvas: React.FC<ReaderCanvasProps> = ({
+function computePageOffset(
+    pages: PageData[],
+    index: number,
+    viewportW: number,
+    viewportH: number,
+    isPortrait: boolean,
+): number {
+    let offset = 0;
+    for (let i = 0; i < index && i < pages.length; i++) {
+        const page = pages[i];
+        const pWidth = page.width || page.bitmap?.width || viewportW;
+        const pHeight = page.height || page.bitmap?.height || viewportH;
+        const isSpread = pWidth / pHeight > 1.2 && isPortrait;
+        if (!isSpread) {
+            const scale = viewportW / pWidth;
+            offset += Math.ceil(pHeight * scale);
+        } else {
+            const halfWidth = pWidth / 2;
+            const scale = viewportW / halfWidth;
+            offset += Math.ceil(pHeight * scale) * 2;
+        }
+    }
+    return offset;
+}
+
+export const ReaderCanvas = forwardRef<ReaderCanvasHandle, ReaderCanvasProps>(({
     pages,
     onPageVisible,
     onPageHidden,
+    onCurrentPageChange,
     oledInversion = false,
     contrast = 1,
     readingDirection = 'RTL',
-}) => {
+}, ref) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
 
@@ -39,8 +69,19 @@ export const ReaderCanvas: React.FC<ReaderCanvasProps> = ({
         dpr: 1,
         isPortrait: false,
         destroyedBitmaps: new WeakSet<ImageBitmap>(), // Fixed edge case: track the object ref, not the ID, to allow re-fetching!
-        visiblePages: new Set<number>(), // Keep track of visible indices
+        visiblePages: new Set<number>(),
+        pageOffsets: [] as number[],
+        lastReportedPage: -1,
     });
+
+    useImperativeHandle(ref, () => ({
+        scrollToPage: (index: number) => {
+            const { viewportW, viewportH, isPortrait } = state.current;
+            const offset = computePageOffset(propsRef.current.pages, index, viewportW, viewportH, isPortrait);
+            state.current.scrollY = Math.max(0, Math.min(state.current.maxScrollY, offset));
+        },
+        getCurrentPageIndex: () => state.current.lastReportedPage,
+    }), []);
 
     const touchState = useRef({
         active: false,
@@ -51,10 +92,10 @@ export const ReaderCanvas: React.FC<ReaderCanvasProps> = ({
     });
 
     // Track props inside a ref to access them inside requestAnimationFrame
-    const propsRef = useRef({ pages, oledInversion, contrast, readingDirection, onPageVisible, onPageHidden });
+    const propsRef = useRef({ pages, oledInversion, contrast, readingDirection, onPageVisible, onPageHidden, onCurrentPageChange });
     useEffect(() => {
-        propsRef.current = { pages, oledInversion, contrast, readingDirection, onPageVisible, onPageHidden };
-    }, [pages, oledInversion, contrast, readingDirection, onPageVisible, onPageHidden]);
+        propsRef.current = { pages, oledInversion, contrast, readingDirection, onPageVisible, onPageHidden, onCurrentPageChange };
+    }, [pages, oledInversion, contrast, readingDirection, onPageVisible, onPageHidden, onCurrentPageChange]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -281,6 +322,26 @@ export const ReaderCanvas: React.FC<ReaderCanvasProps> = ({
             }
 
             state.current.maxScrollY = Math.max(0, currentYOffset - viewportH);
+            state.current.pageOffsets = pages.map((_, i) =>
+                computePageOffset(pages, i, viewportW, viewportH, isPortrait)
+            );
+
+            // Report current page (closest to viewport center)
+            const centerY = scrollY + viewportH / 2;
+            let currentPageIdx = 0;
+            for (let i = 0; i < pages.length; i++) {
+                const start = state.current.pageOffsets[i] ?? 0;
+                const nextStart = i + 1 < pages.length ? (state.current.pageOffsets[i + 1] ?? currentYOffset) : currentYOffset;
+                if (centerY >= start && centerY < nextStart) {
+                    currentPageIdx = i;
+                    break;
+                }
+                if (i === pages.length - 1) currentPageIdx = i;
+            }
+            if (currentPageIdx !== state.current.lastReportedPage) {
+                state.current.lastReportedPage = currentPageIdx;
+                propsRef.current.onCurrentPageChange?.(currentPageIdx);
+            }
 
             // Compute visibility diffs outside React
             const { visiblePages } = state.current;
@@ -359,4 +420,6 @@ export const ReaderCanvas: React.FC<ReaderCanvasProps> = ({
             />
         </div>
     );
-};
+});
+
+ReaderCanvas.displayName = 'ReaderCanvas';

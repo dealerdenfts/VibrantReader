@@ -1,14 +1,14 @@
 // ─────────────────────────────────────────────────────────────
 // services/music/GeminiService.ts
-// Two-pass Gemini pipeline:
-//   Pass 1: google_search grounding → research OSTs + scene analysis
-//   Pass 2: search_youtube function calling → YouTube video resolution
+// Single-pass Gemini analysis with google_search grounding.
+// YouTube track resolution happens separately in MusicDirectorEngine.
 // ─────────────────────────────────────────────────────────────
 
 import type {
     MusicProfile,
     NarrativeScene,
 } from '../../types/music';
+import { debugLog } from '../../utils/debug';
 
 // ─────────────────────────────────────────────────────────────
 // Constants
@@ -18,6 +18,8 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models
 const MAX_IMAGE_WIDTH = 2048;
 const MAX_RETRIES = 3;
 const BASE_RETRY_DELAY_MS = 1000;
+/** Max pages sent to Gemini in one request — larger volumes are uniformly sampled. */
+const MAX_ANALYSIS_PAGES = 80;
 
 // ─────────────────────────────────────────────────────────────
 // System prompt builder
@@ -40,10 +42,31 @@ function buildUserPrefs(profile: MusicProfile): string {
 }
 
 /**
+ * Uniformly sample pages when a volume exceeds MAX_ANALYSIS_PAGES.
+ * Returns original page indices to label each image correctly for Gemini.
+ */
+export function selectPagesForAnalysis(totalPages: number): number[] {
+    if (totalPages <= MAX_ANALYSIS_PAGES) {
+        return Array.from({ length: totalPages }, (_, i) => i);
+    }
+
+    const indices = new Set<number>();
+    indices.add(0);
+    indices.add(totalPages - 1);
+
+    const innerSlots = MAX_ANALYSIS_PAGES - 2;
+    for (let i = 1; i <= innerSlots; i++) {
+        indices.add(Math.round((i / (innerSlots + 1)) * (totalPages - 1)));
+    }
+
+    return Array.from(indices).sort((a, b) => a - b);
+}
+
+/**
  * One-Shot Master Prompt: Visual Analysis & Synthesis.
  * Gemini analyzes ALL high-res manga pages natively in a single prompt and creates the final timeline map.
  */
-function buildOneShotPrompt(profile: MusicProfile, totalPages: number, recentTracks: string[]): string {
+function buildOneShotPrompt(profile: MusicProfile, totalPages: number, recentTracks: string[], sampledCount: number): string {
     const userPrefs = buildUserPrefs(profile);
     
     let recentTracksPrompt = "";
@@ -51,7 +74,11 @@ function buildOneShotPrompt(profile: MusicProfile, totalPages: number, recentTra
         recentTracksPrompt = `\nHISTORIQUE RÉCENT : Afin d'éviter la redondance (notamment lors de la lecture de plusieurs tomes d'affilée), voici les musiques qui ont été choisies récemment. Tu dois au maximum éviter de les réutiliser pour garder de la variété :\n${recentTracks.map(t => `- ${t}`).join('\n')}\n`;
     }
 
-    return `Tu es un expert en Sound Design Cinématographique et un réalisateur expérimenté. Tu vas analyser l'intégralité d'un manga (ou chapitre massif) de ${totalPages} pages fournies ci-joint en images haute résolution dans l'ordre chronologique.
+    const samplingNote = sampledCount < totalPages
+        ? `\nNOTE IMPORTANTE : Ce volume contient ${totalPages} pages au total, mais seulement ${sampledCount} images représentatives te sont fournies (échantillonnage uniforme). Chaque image est étiquetée avec son numéro de page RÉEL dans le tome (ex: [Page 42]). Tu dois quand même produire un plan couvrant l'intégralité des pages 0 à ${totalPages - 1} en t'appuyant sur la progression visuelle observée.\n`
+        : '';
+
+    return `Tu es un expert en Sound Design Cinématographique et un réalisateur expérimenté. Tu vas analyser un manga (ou chapitre) de ${totalPages} pages.${samplingNote}
 Ton objectif n'est pas de faire une simple playlist aléatoire, mais de composer une véritable BANDE ORIGINALE (OST) cohérente qui sublime l'expérience du lecteur. L'histoire va de la page 0 à ${totalPages - 1}. Chaque page (image) que tu reçois est précédée d'un texte explicite (ex: [Page 0], [Page 1]...) qui t'indique son numéro exact pour t'aider à délimiter les scènes sans te décaler.
 IMPORTANT: Les pages d'introduction, pages de titre, résumés, présentation des personnages ou crédits ne comptent pas dans la limite de taille des scènes. Seules les pages de l'histoire (où il y a des cases et de la narration) comptent dans cette limite.
 
@@ -170,7 +197,7 @@ async function callGeminiAPI(
     tools: unknown[],
     retryCount: number = 0,
 ): Promise<unknown> {
-    const url = `${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+    const url = `${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent`;
 
     const body = {
         contents,
@@ -185,7 +212,10 @@ async function callGeminiAPI(
     try {
         const response = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify(body),
         });
 
@@ -303,7 +333,7 @@ function repairAndParseJSON(jsonStr: string): any {
 }
 
 function parseSceneJSON(text: string): NarrativeScene[] {
-    console.log('[GeminiService] Parsing scene JSON from text length:', text.length);
+    debugLog('[GeminiService] Parsing scene JSON from text length:', text.length);
 
     // Strategy 1: Extract JSON from markdown code fences ```json ... ```
     const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
@@ -346,7 +376,7 @@ function parseSceneJSON(text: string): NarrativeScene[] {
             throw new Error('No scenes array found in Gemini response');
         }
 
-        console.log(`[GeminiService] Successfully parsed ${scenesArray.length} scenes`);
+        debugLog(`[GeminiService] Successfully parsed ${scenesArray.length} scenes`);
 
         return scenesArray.map((s: Record<string, unknown>, i: number) => {
             const tracks = Array.isArray(s.tracks) ? s.tracks : [];
@@ -424,12 +454,14 @@ export async function analyzePages(
 
     const imagePartsAll: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
     const totalPages = pages.length;
+    const pageIndices = selectPagesForAnalysis(totalPages);
 
-    for (let i = 0; i < totalPages; i++) {
-        const result = await compressImageToBase64(pages[i].url);
-        
-        imagePartsAll.push({ text: `[Page ${i}]` });
-        
+    for (let si = 0; si < pageIndices.length; si++) {
+        const pageIndex = pageIndices[si];
+        const result = await compressImageToBase64(pages[pageIndex].url);
+
+        imagePartsAll.push({ text: `[Page ${pageIndex}]` });
+
         if (result) {
             imagePartsAll.push({
                 inlineData: { mimeType: result.mimeType, data: result.base64 },
@@ -437,7 +469,7 @@ export async function analyzePages(
         } else {
             imagePartsAll.push({ text: '(Image indisponible)' });
         }
-        report('compressing', Math.round(((i + 1) / totalPages) * 20), `Compression ${i + 1}/${totalPages}`);
+        report('compressing', Math.round(((si + 1) / pageIndices.length) * 20), `Compression ${si + 1}/${pageIndices.length}`);
     }
 
     const hasImages = imagePartsAll.some(p => p.inlineData);
@@ -450,7 +482,7 @@ export async function analyzePages(
     // ══════════════════════════════════════════════════════════
     report('analyzing', 15, 'Envoi du tome entier pour analyse (Veuillez patienter)...');
 
-    const oneShotPrompt = buildOneShotPrompt(profile, totalPages, recentTracks);
+    const oneShotPrompt = buildOneShotPrompt(profile, totalPages, recentTracks, pageIndices.length);
     const oneShotContents: unknown[] = [
         {
             role: 'user',
@@ -485,7 +517,7 @@ export async function analyzePages(
         throw new Error('Pass 1 (One-Shot) failed: could not parse scene plan from Gemini response');
     }
 
-    console.log(`[GeminiService] Pass 1 complete: ${scenePlan.length} scenes identified`);
+    debugLog(`[GeminiService] Analysis complete: ${scenePlan.length} scenes for ${totalPages} pages (${pageIndices.length} images sent)`);
 
     report('done', 100, 'Analyse terminée !');
     return scenePlan;
@@ -506,10 +538,13 @@ export async function testGeminiConnection(apiKey: string): Promise<{
     }
 
     try {
-        const url = `${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+        const url = `${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent`;
         const response = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: 'Reply with exactly: OK' }] }],
                 generationConfig: { maxOutputTokens: 10 },

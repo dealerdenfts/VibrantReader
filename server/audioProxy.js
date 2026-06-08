@@ -16,11 +16,32 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = 3456;
+const DEBUG = process.env.DEBUG_AUDIO === '1' || process.env.NODE_ENV !== 'production';
 
-// Allow all CORS
-app.use(cors());
+const STREAM_INFO_TTL_MS = 2 * 60 * 60 * 1000; // 2h for /streams metadata
+const PLAY_URL_TTL_MS = 45 * 60 * 1000; // 45min for upstream play URLs
 
-// Required for SQLite OPFS (SharedArrayBuffer)
+// videoId → { data, expiresAt }
+const streamsCache = new Map();
+// `${videoId}:${formatIndex}` → { info, format, expiresAt }
+const playCache = new Map();
+
+function log(...args) {
+    if (DEBUG) console.log(...args);
+}
+
+const corsOptions = {
+    origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+            return callback(null, true);
+        }
+        callback(new Error('CORS not allowed'));
+    },
+};
+
+app.use(cors(corsOptions));
+
 app.use((req, res, next) => {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
@@ -28,23 +49,27 @@ app.use((req, res, next) => {
     next();
 });
 
-// Cache: videoId → { url, expiresAt }
-const cache = new Map();
+async function getStreamInfo(videoId, forceRefresh = false) {
+    const playKey = `${videoId}:meta`;
+    if (!forceRefresh) {
+        const cached = playCache.get(playKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            log(`[AudioProxy] Stream info cache hit: ${videoId}`);
+            return cached.info;
+        }
+    }
 
-// Helper to get fresh stream info via yt-dlp
-async function getStreamInfo(videoId) {
     const rawData = await youtubedl(`https://www.youtube.com/watch?v=${videoId}`, {
         dumpJson: true,
         noCheckCertificates: true,
         noWarnings: true,
         preferFreeFormats: true,
     });
-    
+
     if (!rawData || !rawData.formats) {
         throw new Error('Could not extract formats');
     }
 
-    // Filter audio-only formats, sort by highest bitrate
     const audioFormats = rawData.formats
         .filter(f => f.vcodec === 'none' && f.acodec !== 'none')
         .sort((a, b) => (b.abr || 0) - (a.abr || 0));
@@ -53,18 +78,24 @@ async function getStreamInfo(videoId) {
         throw new Error('No audio streams found');
     }
 
-    return {
+    const info = {
         title: rawData.title,
         author: rawData.uploader || '',
         lengthSeconds: rawData.duration || 0,
-        formats: audioFormats
+        formats: audioFormats,
     };
+
+    playCache.set(playKey, {
+        info,
+        expiresAt: Date.now() + PLAY_URL_TTL_MS,
+    });
+
+    return info;
 }
 
 const apiRouter = express.Router();
 app.use('/api/audio', apiRouter);
 
-// 1. Resolve Stream info (returns JSON to frontend)
 apiRouter.get('/streams/:videoId', async (req, res) => {
     const { videoId } = req.params;
 
@@ -72,16 +103,14 @@ apiRouter.get('/streams/:videoId', async (req, res) => {
         return res.status(400).json({ error: 'Invalid video ID' });
     }
 
-    // Check cache
-    const cached = cache.get(videoId);
+    const cached = streamsCache.get(videoId);
     if (cached && cached.expiresAt > Date.now()) {
-        console.log(`[AudioProxy] Cache hit: ${videoId}`);
+        log(`[AudioProxy] Cache hit: ${videoId}`);
         return res.json(cached.data);
     }
 
     try {
-        console.log(`[AudioProxy] Resolving: ${videoId} using yt-dlp`);
-        
+        log(`[AudioProxy] Resolving: ${videoId} using yt-dlp`);
         const info = await getStreamInfo(videoId);
 
         const data = {
@@ -89,7 +118,6 @@ apiRouter.get('/streams/:videoId', async (req, res) => {
             author: info.author,
             lengthSeconds: info.lengthSeconds,
             audioStreams: info.formats.map((f, i) => ({
-                // We map the URL to OUR proxy to avoid 403 Forbidden / CORS errors
                 url: `http://localhost:${PORT}/api/audio/play/${videoId}?formatIndex=${i}`,
                 mimeType: f.acodec === 'opus' ? 'audio/webm; codecs="opus"' : 'audio/mp4; codecs="mp4a.40.2"',
                 bitrate: f.abr || 0,
@@ -98,13 +126,12 @@ apiRouter.get('/streams/:videoId', async (req, res) => {
             })),
         };
 
-        // Cache for 2 hours
-        cache.set(videoId, {
+        streamsCache.set(videoId, {
             data,
-            expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+            expiresAt: Date.now() + STREAM_INFO_TTL_MS,
         });
 
-        console.log(`[AudioProxy] ✓ ${videoId}: ${data.audioStreams.length} audio streams`);
+        log(`[AudioProxy] ✓ ${videoId}: ${data.audioStreams.length} audio streams`);
         res.json(data);
     } catch (err) {
         console.error(`[AudioProxy] Error for ${videoId}:`, err.message);
@@ -112,49 +139,59 @@ apiRouter.get('/streams/:videoId', async (req, res) => {
     }
 });
 
-// 2. Play Stream proxy (Pipes the actual audio data to the browser to bypass CORS/403)
 apiRouter.get('/play/:videoId', async (req, res) => {
     const { videoId } = req.params;
     const formatIndex = parseInt(req.query.formatIndex || '0', 10);
 
     try {
-        console.log(`[AudioProxy] Piping stream for: ${videoId} (formatIndex: ${formatIndex})`);
-        
-        // Always fetch fresh URLs for piping because YouTube URLs expire quickly
-        const info = await getStreamInfo(videoId);
+        log(`[AudioProxy] Piping stream for: ${videoId} (formatIndex: ${formatIndex})`);
+
+        let info;
+        try {
+            info = await getStreamInfo(videoId);
+        } catch {
+            info = await getStreamInfo(videoId, true);
+        }
+
         const format = info.formats[formatIndex] || info.formats[0];
-        
+
         if (!format || !format.url) {
             return res.status(404).send('Stream not found');
         }
 
-        // Fetch the stream manually and pipe it, injecting User-Agent
         const streamRes = await fetch(format.url, {
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Range': req.headers.range || 'bytes=0-'
-            }
+                'Range': req.headers.range || 'bytes=0-',
+            },
         });
+
+        if (streamRes.status === 403 || streamRes.status === 410) {
+            playCache.delete(`${videoId}:meta`);
+            const freshInfo = await getStreamInfo(videoId, true);
+            const freshFormat = freshInfo.formats[formatIndex] || freshInfo.formats[0];
+            if (!freshFormat?.url) {
+                return res.status(404).send('Stream not found after refresh');
+            }
+            const retryRes = await fetch(freshFormat.url, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                    'Range': req.headers.range || 'bytes=0-',
+                },
+            });
+            if (!retryRes.ok) {
+                return res.status(retryRes.status).send('Upstream error after refresh');
+            }
+            pipeStreamResponse(retryRes, res, freshFormat);
+            return;
+        }
 
         if (!streamRes.ok) {
             console.error(`[AudioProxy] Upstream ${streamRes.status} for ${videoId}`);
             return res.status(streamRes.status).send('Upstream error: ' + streamRes.statusText);
         }
 
-        // Forward headers to the browser (for scrubbing/seeking support)
-        streamRes.headers.forEach((value, key) => {
-            if (['content-length', 'content-range', 'content-type', 'accept-ranges'].includes(key.toLowerCase())) {
-                // Fix mime type from YouTube to make HTML5 Audio happy
-                if (key.toLowerCase() === 'content-type') {
-                    value = format.acodec === 'opus' ? 'audio/webm' : 'audio/mp4';
-                }
-                res.setHeader(key, value);
-            }
-        });
-        res.status(streamRes.status); // 200 or 206 (Partial Content)
-
-        streamRes.body.pipe(res);
-
+        pipeStreamResponse(streamRes, res, format);
     } catch (err) {
         console.error(`[AudioProxy] Stream piping error for ${videoId}:`, err.message);
         if (!res.headersSent) {
@@ -163,7 +200,19 @@ apiRouter.get('/play/:videoId', async (req, res) => {
     }
 });
 
-// 3. Search
+function pipeStreamResponse(streamRes, res, format) {
+    streamRes.headers.forEach((value, key) => {
+        if (['content-length', 'content-range', 'content-type', 'accept-ranges'].includes(key.toLowerCase())) {
+            if (key.toLowerCase() === 'content-type') {
+                value = format.acodec === 'opus' ? 'audio/webm' : 'audio/mp4';
+            }
+            res.setHeader(key, value);
+        }
+    });
+    res.status(streamRes.status);
+    streamRes.body.pipe(res);
+}
+
 apiRouter.get('/search/:query', async (req, res) => {
     const query = req.params.query;
     if (!query) {
@@ -171,10 +220,9 @@ apiRouter.get('/search/:query', async (req, res) => {
     }
 
     try {
-        console.log(`[AudioProxy] Searching for: ${query}`);
-        
+        log(`[AudioProxy] Searching for: ${query}`);
         const results = await yts({ query, pageStart: 1, pageEnd: 1 });
-        
+
         if (!results || !results.videos || results.videos.length === 0) {
             return res.status(404).json({ error: 'No videos found' });
         }
@@ -183,7 +231,7 @@ apiRouter.get('/search/:query', async (req, res) => {
             id: v.videoId,
             title: v.title,
             channel: { name: v.author?.name },
-            duration: { lengthSec: v.seconds }
+            duration: { lengthSec: v.seconds },
         }));
 
         res.json(mappedResults);
@@ -193,10 +241,8 @@ apiRouter.get('/search/:query', async (req, res) => {
     }
 });
 
-// Serve React App
 app.use(express.static(path.join(__dirname, '../dist')));
 
-// SPA Fallback
 app.use((req, res, next) => {
     if (req.method !== 'GET') {
         return next();

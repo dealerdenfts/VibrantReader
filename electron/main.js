@@ -1,8 +1,7 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, session, ipcMain } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
-// Run the internal audio proxy server in the main process
-// so it has full access to the .asar virtual file system
+import { getSecureValue, setSecureValue, deleteSecureValue } from './secureStorageMain.js';
 import '../server/audioProxy.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -10,18 +9,38 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow;
 
-// Force single instance lock
+const BLOCKED_PERMISSIONS = new Set([
+  'serial',
+  'usb',
+  'bluetooth',
+  'hid',
+]);
+
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
   app.quit();
 } else {
-  app.on('second-instance', (event, commandLine, workingDirectory) => {
-    // Someone tried to run a second instance, we should focus our window.
+  app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
+  });
+
+  ipcMain.handle('secure-storage:get', (_event, key) => {
+    if (typeof key !== 'string' || !key) return null;
+    return getSecureValue(key);
+  });
+
+  ipcMain.handle('secure-storage:set', (_event, key, value) => {
+    if (typeof key !== 'string' || !key) return;
+    setSecureValue(key, typeof value === 'string' ? value : '');
+  });
+
+  ipcMain.handle('secure-storage:delete', (_event, key) => {
+    if (typeof key !== 'string' || !key) return;
+    deleteSecureValue(key);
   });
 
   function createWindow() {
@@ -31,35 +50,35 @@ if (!gotTheLock) {
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
-        webSecurity: false,
+        webSecurity: true,
+        preload: path.join(__dirname, 'preload.cjs'),
       },
       title: 'VibeReader',
       autoHideMenuBar: true,
     });
 
-    // Automatically grant permissions for File System Access API and OPFS
-    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-      callback(true);
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      callback(!BLOCKED_PERMISSIONS.has(permission));
     });
-    
-    session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-      return true;
+
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+      return !BLOCKED_PERMISSIONS.has(permission);
     });
 
     const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
 
-    mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
-      console.log(`[Renderer] ${message}`);
-    });
+    if (isDev) {
+      mainWindow.webContents.on('console-message', (_event, _level, message) => {
+        console.log(`[Renderer] ${message}`);
+      });
+    }
 
     if (isDev) {
       mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
       mainWindow.webContents.openDevTools();
     } else {
-      // Load the app from the local proxy server to enable OPFS
       const loadApp = () => {
-        mainWindow.loadURL('http://localhost:3456').catch((err) => {
-          console.log('Server not ready yet, retrying in 100ms...');
+        mainWindow.loadURL('http://localhost:3456').catch(() => {
           setTimeout(loadApp, 100);
         });
       };
@@ -88,7 +107,6 @@ if (!gotTheLock) {
   });
 
   app.on('before-quit', () => {
-    // Force exit to ensure background node server doesn't keep the process alive as a zombie
     process.exit(0);
   });
 }

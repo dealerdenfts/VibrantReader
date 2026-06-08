@@ -89,7 +89,7 @@ export const Dashboard: React.FC = () => {
     }, []);
 
     const handleItemClick = (item: LibraryItem) => {
-        useReaderStore.getState().openVolume(item, 0);
+        useReaderStore.getState().prepareVolume(item);
         navigate('/reader');
     };
 

@@ -91,7 +91,7 @@ export const LibraryPage: React.FC = () => {
     }, [showSortMenu]);
 
     const handleItemClick = (item: LibraryItem) => {
-        useReaderStore.getState().openVolume(item, 0);
+        useReaderStore.getState().prepareVolume(item);
         navigate('/reader');
     };
 

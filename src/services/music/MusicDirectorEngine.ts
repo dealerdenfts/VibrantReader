@@ -10,6 +10,7 @@ import { useMusicStore } from '../../store/useMusicStore';
 import * as PlayerController from './YouTubePlayerController';
 import { searchYouTubeVideos } from './YouTubeSearchService';
 import { analyzePages, type AnalysisProgress } from './GeminiService';
+import { debugLog } from '../../utils/debug';
 
 // ─────────────────────────────────────────────────────────────
 // Constants
@@ -29,9 +30,9 @@ let lastSceneId: string | null = null;
  * If not, searches YouTube and updates the track object.
  */
 async function ensureTrackResolved(track: { title: string; query: string; videoId: string | null }): Promise<void> {
-    console.log(`[MusicDirector] ensureTrackResolved: title="${track.title}", query="${track.query}", currentVideoId=${track.videoId}`);
+    debugLog(`[MusicDirector] ensureTrackResolved: title="${track.title}", query="${track.query}", currentVideoId=${track.videoId}`);
     if (track.videoId) {
-        console.log(`[MusicDirector] Track already resolved: ${track.videoId}`);
+        debugLog(`[MusicDirector] Track already resolved: ${track.videoId}`);
         return;
     }
     const query = track.query || `${track.title} official audio`;
@@ -41,12 +42,12 @@ async function ensureTrackResolved(track: { title: string; query: string; videoI
     }
 
     try {
-        console.log(`[MusicDirector] Searching YouTube for: "${query}"`);
+        debugLog(`[MusicDirector] Searching YouTube for: "${query}"`);
         const results = await searchYouTubeVideos(query, 1);
-        console.log(`[MusicDirector] Search results: ${results.length} found`);
+        debugLog(`[MusicDirector] Search results: ${results.length} found`);
         if (results.length > 0) {
             track.videoId = results[0].videoId;
-            console.log(`[MusicDirector] ✓ Resolved to videoId: ${track.videoId}`);
+            debugLog(`[MusicDirector] ✓ Resolved to videoId: ${track.videoId}`);
         } else {
             console.warn(`[MusicDirector] No YouTube results for: "${query}"`);
         }
@@ -82,7 +83,7 @@ async function getCachedAnalysis(volumeId: string, profileHash: string): Promise
 
         // Check if profile preferences changed (stale cache)
         if (cached.profileHash !== profileHash) {
-            console.log('[MusicDirector] Profile changed, cache invalidated for', volumeId);
+            debugLog('[MusicDirector] Profile changed, cache invalidated for', volumeId);
             return null;
         }
 
@@ -189,7 +190,7 @@ export async function startAnalysis(
         // Check cache first
         const cached = await getCachedAnalysis(volumeId, profileHash);
         if (cached) {
-            console.log('[MusicDirector] Using cached analysis for', volumeId, `(${cached.scenes.length} scenes)`);
+            debugLog('[MusicDirector] Using cached analysis for', volumeId, `(${cached.scenes.length} scenes)`);
 
             store.setAnalysis(cached);
             store.setPlayerState({
@@ -247,7 +248,7 @@ export async function startAnalysis(
             analysisProgress: 100,
         });
 
-        console.log(`[MusicDirector] Analysis complete: ${scenes.length} scenes for volume "${volumeId}"`);
+        debugLog(`[MusicDirector] Analysis complete: ${scenes.length} scenes for volume "${volumeId}"`);
 
         // Auto-play the first scene for the current page
         // The ReaderPage also calls onPageChange, but we do it here too
@@ -341,14 +342,14 @@ async function autoPlayFirstScene(scenes: NarrativeScene[]): Promise<void> {
         return;
     }
 
-    console.log('[MusicDirector] Waiting for YouTube player to be ready...');
+    debugLog('[MusicDirector] Waiting for YouTube player to be ready...');
     const ready = await waitForPlayerReady();
     if (!ready) {
         console.error('[MusicDirector] Cannot auto-play: YouTube player not ready');
         return;
     }
 
-    console.log('[MusicDirector] Auto-playing first scene:', firstTrack.title);
+    debugLog('[MusicDirector] Auto-playing first scene:', firstTrack.title);
     const store = useMusicStore.getState();
     lastSceneId = firstScene.id;
     store.setCurrentScene(firstScene);
@@ -379,7 +380,7 @@ async function handleSceneTransition(event: SceneTransitionEvent): Promise<void>
     const store = useMusicStore.getState();
     const { to } = event;
 
-    console.log(`[MusicDirector] Scene transition: "${event.from?.mood || 'none'}" → "${to.mood}" (page ${event.triggerPage})`);
+    debugLog(`[MusicDirector] Scene transition: "${event.from?.mood || 'none'}" → "${to.mood}" (page ${event.triggerPage})`);
 
     store.setCurrentScene(to);
     store.setCurrentTrackIndex(0);
@@ -397,7 +398,7 @@ async function handleSceneTransition(event: SceneTransitionEvent): Promise<void>
 
     // Wait for player if not ready
     if (!PlayerController.isReady()) {
-        console.log('[MusicDirector] Waiting for YouTube player...');
+        debugLog('[MusicDirector] Waiting for YouTube player...');
         const ready = await waitForPlayerReady();
         if (!ready) {
             console.warn('[MusicDirector] YouTube player still not ready, skipping transition');
@@ -577,7 +578,7 @@ function handleTrackEnded(): void {
         if (nextTrack) {
             ensureTrackResolved(nextTrack).then(() => {
                 if (nextTrack.videoId) {
-                    console.log(`[MusicDirector] Track ended. Auto-playing next track: ${nextTrack.title}`);
+                    debugLog(`[MusicDirector] Track ended. Auto-playing next track: ${nextTrack.title}`);
                     store.setCurrentTrackIndex(nextTrackIdx);
                     
                     // Simple crossfade for track transition within same scene
@@ -591,7 +592,7 @@ function handleTrackEnded(): void {
             });
         }
     } else {
-        console.log(`[MusicDirector] Scene tracks ended. Waiting for next scene...`);
+        debugLog(`[MusicDirector] Scene tracks ended. Waiting for next scene...`);
         // If we want to loop the scene tracks, we could reset to 0 here.
         // For now, we just stop or wait.
     }
@@ -615,7 +616,7 @@ export async function skipToNextTrack(): Promise<void> {
         await ensureTrackResolved(nextTrack);
 
         if (nextTrack.videoId) {
-            console.log(`[MusicDirector] Manually skipping to track ${nextTrackIdx}: ${nextTrack.title}`);
+            debugLog(`[MusicDirector] Manually skipping to track ${nextTrackIdx}: ${nextTrack.title}`);
             store.setCurrentTrackIndex(nextTrackIdx);
             
             const crossfadeConfig = { durationMs: 1500, easing: 'easeInOut' as const };
@@ -657,7 +658,7 @@ export async function clearAllCaches(): Promise<number> {
         for (const key of musicKeys) {
             await idbDel(key);
         }
-        console.log(`[MusicDirector] Cleared ${musicKeys.length} cached analyses`);
+        debugLog(`[MusicDirector] Cleared ${musicKeys.length} cached analyses`);
         return musicKeys.length;
     } catch (err) {
         console.error('[MusicDirector] Failed to clear caches:', err);

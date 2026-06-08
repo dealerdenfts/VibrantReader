@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { YouTubeSearchResult } from '../../types/music';
+import { debugLog } from '../../utils/debug';
 
 /** Request timeout per instance (ms) */
 const REQUEST_TIMEOUT_MS = 15000;
@@ -106,7 +107,7 @@ export async function searchYouTubeVideos(
     const finalResults = results.slice(0, maxResults);
     
     if (finalResults.length > 0) {
-        console.log(`[YouTubeSearch] Proxy hit: ${finalResults.length} results`);
+        debugLog(`[YouTubeSearch] Proxy hit: ${finalResults.length} results`);
         searchCache.set(cacheKey, finalResults);
     }
 

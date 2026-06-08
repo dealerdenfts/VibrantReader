@@ -1,73 +1,51 @@
-# React + TypeScript + Vite
+# VibeReader
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Electron desktop manga/comic reader (CBZ/ZIP) with an AI Music Director powered by Google Gemini and YouTube audio via a local yt-dlp proxy.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- Local library via File System Access API + SQLite WASM (OPFS)
+- CBZ/ZIP reading with Web Worker streaming extraction (low RAM)
+- AI Music Director: Gemini scene analysis + YouTube soundtrack crossfade
+- Ambient reading modes, character panel (Anilist), pixel-art UI
 
-## React Compiler
+## Requirements
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- Node.js 20+
+- For audio: `yt-dlp` (bundled via `youtube-dl-exec`; Python optional with `YOUTUBE_DL_SKIP_PYTHON_CHECK=1`)
+- Gemini API key (Music Director, configured in Settings)
 
-## Expanding the ESLint configuration
+## Setup
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
+# Windows without Python:
+$env:YOUTUBE_DL_SKIP_PYTHON_CHECK=1; npm install
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Development
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | Vite (:5173) + audio proxy (:3456) |
+| `npm run dev:electron` | Vite + Electron (devtools) |
+| `npm run build` | TypeScript + Vite production build |
+| `npm run build:electron` | Full build + NSIS installer → `dist_electron/` |
+| `npm test` | Vitest unit tests |
+| `npm run lint` | ESLint |
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Architecture
+
 ```
+Dashboard/Library → WorkerOrchestrator → ArchiveWorker (CBZ extract)
+                 → ReaderPage (paginated) or ReaderCanvas (webtoon scroll)
+                 → MusicDirectorEngine → Gemini + YouTube proxy
+```
+
+See [AGENTS.md](./AGENTS.md) for detailed developer reference.
+
+## Security notes
+
+- Gemini API key stored with Electron `safeStorage` when packaged; localStorage fallback in web dev
+- API calls use `x-goog-api-key` header (not query string)
+- Audio proxy CORS restricted to localhost origins

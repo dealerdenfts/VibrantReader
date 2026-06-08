@@ -8,41 +8,86 @@ interface AmbientRendererProps {
     imgRef: React.RefObject<HTMLImageElement | null>;
     currentPage: number;
     pageUrl: string | null;
+    bitmap?: ImageBitmap | null;
+}
+const toHex = (n: number) => Math.round(Math.max(0, Math.min(255, n))).toString(16).padStart(2, '0');
+
+/** Draws a CanvasImageSource into a sampling canvas */
+function drawSourceToCanvas(
+    source: CanvasImageSource,
+    width: number,
+    height: number,
+    targetW: number,
+    targetH: number,
+    edgeOnly: boolean,
+): ImageData | null {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx || width <= 0 || height <= 0) return null;
+
+    canvas.width = targetW;
+    canvas.height = targetH;
+
+    if (edgeOnly) {
+        ctx.drawImage(source, 0, 0, 15, height, 0, 0, 15, targetH);
+        ctx.drawImage(source, width - 15, 0, 15, height, 15, 0, 15, targetH);
+        ctx.drawImage(source, 0, 0, width, 15, 30, 0, 30, Math.min(15, targetH));
+    } else {
+        ctx.drawImage(source, 0, 0, targetW, targetH);
+    }
+
+    return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-/** Converts a component value [0–255] to a 2-char hex string */
-const toHex = (n: number) => Math.round(Math.max(0, Math.min(255, n))).toString(16).padStart(2, '0');
+function sampleAverageColorFromSource(source: CanvasImageSource, width: number, height: number, edgeOnly = false): string {
+    const h = Math.min(height, 200);
+    const data = drawSourceToCanvas(source, width, height, 60, h, edgeOnly);
+    if (!data) return '#1a1a2e';
+
+    const pixels = data.data;
+    let r = 0, g = 0, b = 0, count = 0;
+    for (let i = 0; i < pixels.length; i += 16) {
+        r += pixels[i]; g += pixels[i + 1]; b += pixels[i + 2]; count++;
+    }
+    if (count === 0) return '#1a1a2e';
+    return `#${toHex(r / count)}${toHex(g / count)}${toHex(b / count)}`;
+}
+
+function analyzeEmotionFromSource(source: CanvasImageSource, width: number, height: number): { color: string; tempo: 'calm' | 'dynamic' | 'neutral' } {
+    const h = Math.min(height, 120);
+    const data = drawSourceToCanvas(source, width, height, 80, h, false);
+    if (!data) return { color: '#6B5B95', tempo: 'neutral' };
+
+    const pixels = data.data;
+    let lumSum = 0, lumSqSum = 0, count = 0;
+
+    for (let i = 0; i < pixels.length; i += 16) {
+        const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+        lumSum += lum;
+        lumSqSum += lum * lum;
+        count++;
+    }
+
+    if (count === 0) return { color: '#6B5B95', tempo: 'neutral' };
+
+    const avgLum = lumSum / count;
+    const variance = (lumSqSum / count) - (avgLum * avgLum);
+    const stdDev = Math.sqrt(Math.max(0, variance));
+
+    if (avgLum < 90 && stdDev > 50) return { color: '#8B0000', tempo: 'dynamic' };
+    if (avgLum < 60) return { color: '#4A0E0E', tempo: 'dynamic' };
+    if (avgLum > 170 && stdDev < 40) return { color: '#9370DB', tempo: 'calm' };
+    if (avgLum > 140) return { color: '#7B68AE', tempo: 'calm' };
+
+    return { color: '#6B5B95', tempo: 'neutral' };
+}
 
 /**
  * Samples the average color from the entire image (or edges depending on mode).
  */
 function sampleAverageColor(img: HTMLImageElement, edgeOnly: boolean = false): string {
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx || !img.naturalWidth) return '#1a1a2e';
-
-    const w = 60;
-    const h = Math.min(img.naturalHeight, 200);
-    canvas.width = w;
-    canvas.height = h;
-
-    if (edgeOnly) {
-        // Sample left 15px + right 15px edges only
-        ctx.drawImage(img, 0, 0, 15, img.naturalHeight, 0, 0, 15, h);
-        ctx.drawImage(img, img.naturalWidth - 15, 0, 15, img.naturalHeight, 15, 0, 15, h);
-        ctx.drawImage(img, 0, 0, img.naturalWidth, 15, 30, 0, 30, Math.min(15, h));
-    } else {
-        // Downsample entire image
-        ctx.drawImage(img, 0, 0, w, h);
-    }
-
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    let r = 0, g = 0, b = 0, count = 0;
-    for (let i = 0; i < data.length; i += 16) {
-        r += data[i]; g += data[i + 1]; b += data[i + 2]; count++;
-    }
-    if (count === 0) return '#1a1a2e';
-    return `#${toHex(r / count)}${toHex(g / count)}${toHex(b / count)}`;
+    if (!img.naturalWidth) return '#1a1a2e';
+    return sampleAverageColorFromSource(img, img.naturalWidth, img.naturalHeight, edgeOnly);
 }
 
 
@@ -116,14 +161,63 @@ function applyTimeTint(hexColor: string): string {
 }
 
 export const AmbientRenderer: React.FC<AmbientRendererProps> = ({
-    mode, intensity, diffusion, imgRef, currentPage, pageUrl,
+    mode, intensity, diffusion, imgRef, currentPage, pageUrl, bitmap,
 }) => {
     const [avgColor, setAvgColor] = useState('#1a1a2e');
     const [emotionData, setEmotionData] = useState<{ color: string; tempo: 'calm' | 'dynamic' | 'neutral' }>({ color: '#6B5B95', tempo: 'neutral' });
+    const [bleedUrl, setBleedUrl] = useState<string | null>(null);
 
-    // Sample colors from current page image
+    // Generate bleed background URL from bitmap
     useEffect(() => {
-        if (mode === 'off' || !imgRef.current) return;
+        if (mode !== 'bleed' || !bitmap) {
+            setBleedUrl(null);
+            return;
+        }
+        let cancelled = false;
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(bitmap, 0, 0);
+        canvas.convertToBlob({ type: 'image/jpeg', quality: 0.7 }).then((blob) => {
+            if (cancelled) return;
+            const url = URL.createObjectURL(blob);
+            setBleedUrl((prev) => {
+                if (prev) URL.revokeObjectURL(prev);
+                return url;
+            });
+        });
+        return () => {
+            cancelled = true;
+            setBleedUrl((prev) => {
+                if (prev) URL.revokeObjectURL(prev);
+                return null;
+            });
+        };
+    }, [mode, bitmap, currentPage]);
+
+    // Sample colors from current page (bitmap or img)
+    useEffect(() => {
+        if (mode === 'off') return;
+
+        const sampleFromBitmap = () => {
+            if (!bitmap) return;
+            if (mode === 'aura' || mode === 'env') {
+                setAvgColor(sampleAverageColorFromSource(bitmap, bitmap.width, bitmap.height, false));
+            }
+            if (mode === 'bleed') {
+                setAvgColor(sampleAverageColorFromSource(bitmap, bitmap.width, bitmap.height, true));
+            }
+            if (mode === 'emotion') {
+                setEmotionData(analyzeEmotionFromSource(bitmap, bitmap.width, bitmap.height));
+            }
+        };
+
+        if (bitmap) {
+            sampleFromBitmap();
+            return;
+        }
+
+        if (!imgRef.current) return;
         const img = imgRef.current;
 
         const sample = () => {
@@ -131,7 +225,6 @@ export const AmbientRenderer: React.FC<AmbientRendererProps> = ({
                 setAvgColor(sampleAverageColor(img, false));
             }
             if (mode === 'bleed') {
-                // Bleed mode uses the raw image, but we also sample avg for the vignette
                 setAvgColor(sampleAverageColor(img, true));
             }
             if (mode === 'emotion') {
@@ -146,7 +239,7 @@ export const AmbientRenderer: React.FC<AmbientRendererProps> = ({
             img.addEventListener('load', handler);
             return () => img.removeEventListener('load', handler);
         }
-    }, [mode, currentPage, imgRef, pageUrl]);
+    }, [mode, currentPage, imgRef, pageUrl, bitmap]);
 
     const opacityScale = intensity / 100;
     const spread = diffusion === 'spread';
@@ -184,13 +277,13 @@ export const AmbientRenderer: React.FC<AmbientRendererProps> = ({
     // CONCEPT 2: CINEMATIC BLEED
     // ========================
     if (mode === 'bleed') {
+        const displayUrl = bleedUrl ?? pageUrl;
         return (
             <>
-                {/* Blurred image behind the page */}
-                {pageUrl && (
+                {displayUrl && (
                     <div className="absolute inset-0 pointer-events-none z-[0] overflow-hidden">
                         <img
-                            src={pageUrl}
+                            src={displayUrl}
                             alt=""
                             className="absolute transition-all duration-300"
                             style={{

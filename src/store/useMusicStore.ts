@@ -5,6 +5,7 @@ import type {
     MusicAnalysis,
     NarrativeScene,
 } from '../types/music';
+import { saveGeminiApiKey } from '../services/SecureKeyStorage';
 
 // Re-import defaults as values (not types)
 import {
@@ -28,7 +29,7 @@ function loadProfile(): MusicProfile {
         if (!raw) return { ...PROFILE_DEFAULTS };
         const parsed = JSON.parse(raw);
         return {
-            geminiApiKey: typeof parsed.geminiApiKey === 'string' ? parsed.geminiApiKey : '',
+            geminiApiKey: '',
             customPrompt: typeof parsed.customPrompt === 'string' ? parsed.customPrompt : '',
             favoriteArtists: Array.isArray(parsed.favoriteArtists) ? parsed.favoriteArtists.filter((x: unknown) => typeof x === 'string') : [],
             favoriteGenres: Array.isArray(parsed.favoriteGenres) ? parsed.favoriteGenres.filter((x: unknown) => typeof x === 'string') : [],
@@ -41,7 +42,11 @@ function loadProfile(): MusicProfile {
 
 function saveProfile(profile: MusicProfile): void {
     try {
-        localStorage.setItem(LS_KEY_PROFILE, JSON.stringify(profile));
+        const { geminiApiKey: _key, ...rest } = profile;
+        localStorage.setItem(LS_KEY_PROFILE, JSON.stringify(rest));
+        saveGeminiApiKey(profile.geminiApiKey).catch(() => {
+            console.warn('[MusicStore] Failed to persist API key securely');
+        });
     } catch {
         console.warn('[MusicStore] Failed to persist profile to localStorage');
     }

@@ -16,10 +16,13 @@ Electron desktop app for reading manga/comics (CBZ archives) with YouTube music 
 - `src/services/WorkerOrchestrator.ts` — Bridges UI → ArchiveWorker pipeline
 
 Key execution flow:
-1. Dashboard picks a file → `FileService` resolves `FileSystemFileHandle`
-2. `WorkerOrchestrator` spawns `ArchiveWorker` with the File
-3. Worker streams/unzips pages and returns `ImageBitmap`s via `transfer` API
-4. ReaderCanvas displays pages; prefetching is handled by the orchestrator
+1. Dashboard/Library calls `prepareVolume(item)` then navigates to `/reader`
+2. `ReaderPage` calls `orchestrator.openArchive(item)` → spawns `ArchiveWorker`
+3. Worker catalogs/extracts pages; returns `ImageBitmap`s via transfer API
+4. **Manga/comics**: `PageBitmapView` (paginated, prefetch via orchestrator)
+5. **Webtoons** (`type === 'webtoon'`): `ReaderCanvas` scroll + 60fps render
+
+Supported archive formats: `.cbz`, `.zip` only (scanner filters accordingly).
 
 ## Dev commands
 
@@ -29,10 +32,9 @@ Key execution flow:
 | `npm run dev:electron` | Vite + Electron with devtools open |
 | `npm run build` | `tsc -b` then Vite production build |
 | `npm run build:electron` | Full build + `electron-builder` → `dist_electron/` |
-| `npm run lint` | ESLint only |
+| `npm run lint` | ESLint |
+| `npm test` | Vitest unit tests (`vitest run`) |
 | `npm run preview` | Vite preview server |
-
-**There is no `npm test` script.** Vitest is installed and there are `.test.ts` files under `src/utils/`, but they are not wired into `package.json`. Run them manually with `npx vitest run` or `npx vitest` if needed.
 
 ## Build & tooling quirks
 
@@ -64,11 +66,18 @@ SQLite WASM via `@sqlite.org/sqlite-wasm` using OPFS (Origin Private File System
 
 ## File access
 
-Uses File System Access API (`showDirectoryPicker`, `FileSystemFileHandle`) for local file access. In Electron, permissions are auto-granted in `main.js` via `setPermissionRequestHandler`/`setPermissionCheckHandler`.
+Uses File System Access API (`showDirectoryPicker`, `FileSystemFileHandle`) for local file access. Electron uses a permission blocklist (serial/usb/bluetooth) in `main.js`; other permissions including filesystem are allowed.
+
+## Security
+
+- Gemini API key: Electron `safeStorage` (encrypted file in userData) via `electron/preload.cjs` IPC; web dev falls back to `localStorage`
+- Gemini REST calls use `x-goog-api-key` header, not query params
+- `webSecurity: true` in Electron (app loads from localhost)
+- Audio proxy CORS: localhost origins only
 
 ## Audio proxy
 
-The proxy server (`server/audioProxy.js`) resolves YouTube video IDs to audio stream URLs using `youtube-dl-exec` (yt-dlp), caches them for 2 hours, and pipes streams to bypass CORS/403. It also serves the static React build in production and handles SPA fallback.
+The proxy server (`server/audioProxy.js`) resolves YouTube video IDs to audio stream URLs using `youtube-dl-exec` (yt-dlp). Stream metadata is cached (2h for `/streams`, 45min for play URLs). CORS restricted to localhost. Also serves the static React build in production.
 
 ## Packaging
 

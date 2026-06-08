@@ -41,7 +41,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onComp
             );
 
             if (items.length === 0) {
-                setErrorMessage('Aucun fichier .cbz, .zip ou .epub trouvé dans ce dossier.');
+                setErrorMessage('Aucun fichier .cbz ou .zip trouvé dans ce dossier.');
                 setScanState('error');
                 return;
             }

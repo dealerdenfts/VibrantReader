@@ -19,6 +19,7 @@ interface ReaderState {
     currentPage: number;
     totalPages: number;
     isLoading: boolean;
+    loadError: string | null;
 
     // --- Reader Preferences ---
     readingDirection: ReadingDirection;
@@ -34,11 +35,13 @@ interface ReaderState {
     setSearchQuery: (query: string) => void;
 
     // --- Reader Actions ---
+    prepareVolume: (item: LibraryItem) => void;
     openVolume: (item: LibraryItem, totalPages: number) => void;
     closeReader: () => void;
     setCurrentPage: (page: number) => void;
     setLoading: (loading: boolean) => void;
-    setPageBitmap: (index: number, bitmap: ImageBitmap) => void;
+    setLoadError: (error: string | null) => void;
+    setPageBitmap: (index: number, bitmap: ImageBitmap | null) => void;
     clearPages: () => void;
 
     // --- Preference Actions ---
@@ -103,6 +106,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     currentPage: 0,
     totalPages: 0,
     isLoading: false,
+    loadError: null,
 
     // --- Persisted Preferences ---
     readingDirection: getPersistedDirection(),
@@ -130,6 +134,18 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     },
 
     // --- Reader Actions ---
+    prepareVolume: (item) => {
+        set({
+            isReading: true,
+            currentVolume: item,
+            pages: [],
+            currentPage: 0,
+            totalPages: 0,
+            isLoading: true,
+            loadError: null,
+        });
+    },
+
     openVolume: (item, totalPages) => {
         const pages: PageData[] = Array.from({ length: totalPages }, (_, i) => ({
             id: `${item.id}-page-${i}`,
@@ -145,6 +161,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
             totalPages,
             currentPage: 0,
             isLoading: false,
+            loadError: null,
         });
     },
 
@@ -162,18 +179,26 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
             pages: [],
             currentPage: 0,
             totalPages: 0,
+            loadError: null,
         });
     },
 
     setCurrentPage: (page) => set({ currentPage: page }),
     setLoading: (loading) => set({ isLoading: loading }),
+    setLoadError: (error) => set({ loadError: error, isLoading: error ? false : get().isLoading }),
 
     setPageBitmap: (index, bitmap) => {
         const { pages } = get();
         if (index < 0 || index >= pages.length) return;
 
         const next = [...pages];
-        next[index] = { ...next[index], bitmap, width: bitmap.width, height: bitmap.height };
+        const prev = next[index];
+        if (prev.bitmap && prev.bitmap !== bitmap) {
+            try { prev.bitmap.close(); } catch { /* already closed */ }
+        }
+        next[index] = bitmap
+            ? { ...next[index], bitmap, width: bitmap.width, height: bitmap.height }
+            : { ...next[index], bitmap: null, width: undefined, height: undefined };
         set({ pages: next });
     },
 

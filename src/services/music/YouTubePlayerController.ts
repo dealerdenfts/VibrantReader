@@ -6,6 +6,7 @@
 
 import type { CrossfadeConfig } from '../../types/music';
 import { DEFAULT_CROSSFADE } from '../../types/music';
+import { debugLog } from '../../utils/debug';
 
 // ─────────────────────────────────────────────────────────────
 // Audio proxy (local Express server with ytdl-core)
@@ -82,12 +83,12 @@ interface AudioProxyResponse {
 }
 
 async function resolveAudioUrl(videoId: string): Promise<string | null> {
-    console.log(`[AudioPlayer] resolveAudioUrl called for: ${videoId}`);
+    debugLog(`[AudioPlayer] resolveAudioUrl called for: ${videoId}`);
     
     // Check cache
     const cached = audioUrlCache.get(videoId);
     if (cached) {
-        console.log(`[AudioPlayer] Cache hit for ${videoId}`);
+        debugLog(`[AudioPlayer] Cache hit for ${videoId}`);
         return cached;
     }
 
@@ -96,7 +97,7 @@ async function resolveAudioUrl(videoId: string): Promise<string | null> {
         const timer = setTimeout(() => controller.abort(), 15000);
 
         const url = `${AUDIO_PROXY_BASE}/streams/${videoId}`;
-        console.log(`[AudioPlayer] Fetching: ${url}`);
+        debugLog(`[AudioPlayer] Fetching: ${url}`);
         
         const response = await fetch(url, {
             signal: controller.signal,
@@ -111,7 +112,7 @@ async function resolveAudioUrl(videoId: string): Promise<string | null> {
         }
 
         const data: AudioProxyResponse = await response.json();
-        console.log(`[AudioPlayer] Proxy response for ${videoId}:`, {
+        debugLog(`[AudioPlayer] Proxy response for ${videoId}:`, {
             hasAudioStreams: !!data.audioStreams,
             streamCount: data.audioStreams?.length || 0,
             title: data.title,
@@ -128,7 +129,7 @@ async function resolveAudioUrl(videoId: string): Promise<string | null> {
 
         if (best?.url) {
             audioUrlCache.set(videoId, best.url);
-            console.log(`[AudioPlayer] ✓ Resolved ${videoId}: ${best.mimeType} @ ${best.bitrate}kbps`);
+            debugLog(`[AudioPlayer] ✓ Resolved ${videoId}: ${best.mimeType} @ ${best.bitrate}kbps`);
             return best.url;
         }
 
@@ -152,7 +153,7 @@ export async function initPlayers(
     _containerIdA: string,
     _containerIdB: string,
 ): Promise<void> {
-    console.log('[AudioPlayer] Initializing dual HTML5 Audio players...');
+    debugLog('[AudioPlayer] Initializing dual HTML5 Audio players...');
 
     playerA = {
         audio: new Audio(),
@@ -173,14 +174,14 @@ export async function initPlayers(
     }
 
     playersReady = true;
-    console.log('[AudioPlayer] ✓ Both players ready');
+    debugLog('[AudioPlayer] ✓ Both players ready');
 }
 
 /**
  * Play a video on the active slot (no crossfade, immediate).
  */
 export async function playImmediate(videoId: string): Promise<void> {
-    console.log(`[AudioPlayer] playImmediate called with videoId=${videoId}`);
+    debugLog(`[AudioPlayer] playImmediate called with videoId=${videoId}`);
     
     if (!videoId) {
         console.error(`[AudioPlayer] Cannot play: videoId is empty/null`);
@@ -188,7 +189,7 @@ export async function playImmediate(videoId: string): Promise<void> {
     }
     
     const slot = getSlot(activeSlot);
-    console.log(`[AudioPlayer] Using slot ${activeSlot}, currentVideoId=${slot.currentVideoId}`);
+    debugLog(`[AudioPlayer] Using slot ${activeSlot}, currentVideoId=${slot.currentVideoId}`);
 
     const audioUrl = await resolveAudioUrl(videoId);
     if (!audioUrl) {
@@ -196,7 +197,7 @@ export async function playImmediate(videoId: string): Promise<void> {
         return;
     }
     
-    console.log(`[AudioPlayer] Setting src to: ${audioUrl.substring(0, 80)}...`);
+    debugLog(`[AudioPlayer] Setting src to: ${audioUrl.substring(0, 80)}...`);
 
     slot.currentVideoId = videoId;
     slot.volume = 100;
@@ -205,7 +206,7 @@ export async function playImmediate(videoId: string): Promise<void> {
 
     try {
         await slot.audio.play();
-        console.log(`[AudioPlayer] ▶ Playing on slot ${activeSlot}`);
+        debugLog(`[AudioPlayer] ▶ Playing on slot ${activeSlot}`);
     } catch (err: any) {
         if (err.name === 'NotAllowedError') {
             console.warn(`[AudioPlayer] Play blocked by browser autoplay policy. User interaction required.`);

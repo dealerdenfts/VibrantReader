@@ -129,7 +129,7 @@ export class LibraryService {
                 }
             }
 
-            const title = scan.fileName.replace(/\.(cbz|cbr|zip|epub|pdf)$/i, '');
+            const title = scan.fileName.replace(/\.(cbz|zip)$/i, '');
 
             // Save to Database
             try {

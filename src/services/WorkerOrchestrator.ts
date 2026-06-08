@@ -9,62 +9,53 @@ import { useReaderStore } from '../store/useReaderStore';
  */
 export class WorkerOrchestrator {
     private worker: Worker | null = null;
-    private pendingInit: { resolve: () => void; reject: (err: Error) => void } | null = null;
+    private pendingInit: { resolve: (pageCount: number) => void; reject: (err: Error) => void } | null = null;
 
     /**
      * Initializes an ArchiveWorker with the given LibraryItem.
-     * 1. Resolves the FileSystemFileHandle from FileService
-     * 2. Reads the File object
-     * 3. Posts INIT to the Worker
-     * 4. Waits for INIT_SUCCESS
+     * Expects prepareVolume() to have been called first (currentVolume set in store).
      */
     async openArchive(item: LibraryItem): Promise<number> {
-        // Terminate any existing worker
         this.dispose();
 
         const store = useReaderStore.getState();
         store.setLoading(true);
+        store.setLoadError(null);
 
         try {
-            // Step 1: Get file handle from File System Access API
             const fileHandle = await fileService.getFileHandle(item.filePath);
             const file = await fileHandle.getFile();
 
-            // Step 2: Spawn the ArchiveWorker
             this.worker = new Worker(
                 new URL('../engine/ArchiveWorker.ts', import.meta.url),
                 { type: 'module' }
             );
 
-            // Step 3: Set up message handler
             this.worker.onmessage = this.handleMessage.bind(this);
             this.worker.onerror = (err) => {
                 console.error('[WorkerOrchestrator] Worker error:', err);
+                const message = err.message || 'Worker crashed';
+                store.setLoadError(message);
                 if (this.pendingInit) {
-                    this.pendingInit.reject(new Error(err.message));
+                    this.pendingInit.reject(new Error(message));
                     this.pendingInit = null;
                 }
             };
 
-            // Step 4: Send INIT and wait for INIT_SUCCESS
             const pageCount = await new Promise<number>((resolve, reject) => {
-                this.pendingInit = {
-                    resolve: () => resolve(0), // Will be replaced inside handleMessage
-                    reject,
-                };
+                this.pendingInit = { resolve, reject };
                 this.worker!.postMessage({ type: 'INIT', payload: { file } });
             });
 
             return pageCount;
         } catch (error) {
             store.setLoading(false);
+            const message = error instanceof Error ? error.message : 'Failed to open archive';
+            store.setLoadError(message);
             throw error;
         }
     }
 
-    /**
-     * Requests extraction of a specific page bitmap from the archive.
-     */
     requestPage(index: number): void {
         if (!this.worker) {
             console.warn('[WorkerOrchestrator] No active worker. Cannot request page', index);
@@ -73,9 +64,6 @@ export class WorkerOrchestrator {
         this.worker.postMessage({ type: 'EXTRACT_PAGE', payload: { index } });
     }
 
-    /**
-     * Requests extraction of the cover image.
-     */
     requestCover(): void {
         if (!this.worker) {
             console.warn('[WorkerOrchestrator] No active worker. Cannot request cover.');
@@ -84,56 +72,76 @@ export class WorkerOrchestrator {
         this.worker.postMessage({ type: 'EXTRACT_COVER' });
     }
 
-    /**
-     * Requests metadata extraction from ComicInfo.xml.
-     */
     requestMetadata(): void {
         if (!this.worker) return;
         this.worker.postMessage({ type: 'GET_METADATA' });
     }
 
-    /**
-     * Pre-loads a range of pages around the current viewport.
-     * Typically called by the ReaderCanvas visibility callback.
-     */
     prefetchRange(startIndex: number, endIndex: number): void {
         const store = useReaderStore.getState();
         const { pages } = store;
+        const start = Math.max(0, startIndex);
+        const end = Math.min(endIndex, pages.length - 1);
 
-        for (let i = startIndex; i <= endIndex && i < pages.length; i++) {
-            // Only request pages that haven't been loaded yet
+        for (let i = start; i <= end; i++) {
             if (pages[i] && pages[i].bitmap === null) {
                 this.requestPage(i);
             }
         }
     }
 
-    /**
-     * Routes incoming Worker messages to the Zustand store.
-     */
+    prefetchAll(): void {
+        const { pages } = useReaderStore.getState();
+        if (pages.length === 0) return;
+        this.prefetchRange(0, pages.length - 1);
+    }
+
+    waitForPage(index: number, timeoutMs = 120_000): Promise<ImageBitmap> {
+        const store = useReaderStore.getState();
+        const existing = store.pages[index]?.bitmap;
+        if (existing) return Promise.resolve(existing);
+
+        if (this.worker) {
+            this.requestPage(index);
+        }
+
+        return new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => {
+                unsubscribe();
+                reject(new Error(`Timeout waiting for page ${index}`));
+            }, timeoutMs);
+
+            const unsubscribe = useReaderStore.subscribe((state) => {
+                const bitmap = state.pages[index]?.bitmap;
+                if (bitmap) {
+                    clearTimeout(timeout);
+                    unsubscribe();
+                    resolve(bitmap);
+                }
+            });
+        });
+    }
+
     private handleMessage(event: MessageEvent): void {
         const { type, payload } = event.data;
         const store = useReaderStore.getState();
 
         switch (type) {
             case 'INIT_SUCCESS': {
-                const { pageCount } = payload;
+                const { pageCount } = payload as { pageCount: number };
+                const item = store.currentVolume;
 
-                // Resolve the pending promise from openArchive
-                if (this.pendingInit) {
-                    // We need to resolve with the pageCount, so we directly update the store
-                    // and resolve the promise
+                if (item) {
+                    store.openVolume(item, pageCount);
+                } else {
                     store.setLoading(false);
-                    this.pendingInit.resolve();
+                }
+
+                if (this.pendingInit) {
+                    this.pendingInit.resolve(pageCount);
                     this.pendingInit = null;
                 }
 
-                // Return pageCount through the store
-                if (store.currentVolume) {
-                    store.openVolume(store.currentVolume, pageCount);
-                }
-
-                // Auto-prefetch first 5 pages for instant display
                 this.prefetchRange(0, 4);
                 break;
             }
@@ -153,7 +161,6 @@ export class WorkerOrchestrator {
             }
 
             case 'METADATA_EXTRACTED': {
-                // Metadata string can be consumed by Agent 4's FuzzyMatcher
                 const { metadata } = payload as { metadata: string | null };
                 if (metadata) {
                     console.log('[WorkerOrchestrator] ComicInfo.xml extracted:', metadata.substring(0, 200));
@@ -162,24 +169,29 @@ export class WorkerOrchestrator {
             }
 
             case 'ERROR_CORRUPT': {
-                const { message } = payload;
+                const { message } = payload as { message: string };
                 console.error('[WorkerOrchestrator] Corrupt archive:', message);
-                store.setLoading(false);
+                store.setLoadError(message);
+                if (this.pendingInit) {
+                    this.pendingInit.reject(new Error(message));
+                    this.pendingInit = null;
+                }
                 break;
             }
 
             case 'ERROR': {
-                const { message } = payload;
+                const { message } = payload as { message: string };
                 console.error('[WorkerOrchestrator] Worker error:', message);
-                store.setLoading(false);
+                store.setLoadError(message);
+                if (this.pendingInit) {
+                    this.pendingInit.reject(new Error(message));
+                    this.pendingInit = null;
+                }
                 break;
             }
         }
     }
 
-    /**
-     * Terminates the worker and cleans up resources.
-     */
     dispose(): void {
         if (this.worker) {
             this.worker.terminate();
@@ -189,5 +201,4 @@ export class WorkerOrchestrator {
     }
 }
 
-// Singleton instance
 export const orchestrator = new WorkerOrchestrator();
